@@ -590,6 +590,17 @@ Result Session::resample_row(int row, const uint32_t* allow_mask, const float* b
 }
 
 
+bool Session::language_packs() const {
+    return e_.df_on && e_.o.batch <= 1 && e_.dflash2.has_languages();
+}
+
+Result Session::select_language(const std::string& key, const std::string& overrides, std::vector<float>& bias) {
+    if (!language_packs()) return {Status::Error, "requires single-slot DFlash 2 with language packs"};
+    std::string err;
+    if (!e_.dflash2.select_language(key, overrides, bias, err)) return {Status::Error, err};
+    return {};
+}
+
 Result Session::set_logit_bias(const float* bias) {
     if (bias == nullptr && !draws_.bias_on()) return {};
     const basalt::core::OnDevice head(e_.hist_dev);

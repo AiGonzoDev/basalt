@@ -127,6 +127,9 @@ class RawRoutes:
         if stop is not None:
             sampling["stop"] = stop
         sampling[BIAS_KEY] = checked_bias(req, self.svc.engine)
+        if "language_profile" in req:
+            sampling["language_profile"] = req["language_profile"]
+            sampling["language_mode"] = req.get("language_mode", "general")
         self._open_live("cmpl-" + uuid.uuid4().hex[:24], req)
         self._take_turn(bool(req.get("stream")), prompt=prompt)
         self.svc.load()

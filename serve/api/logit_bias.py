@@ -42,6 +42,24 @@ def engine_key(bias: dict[int, float] | None) -> str:
     return " logit_bias=" + ",".join(f"{i}:{b:.9g}" for i, b in sorted(bias.items()))
 
 
+LANGUAGES = ("ar", "el", "en", "fr", "he", "hi", "ja", "ko", "ru", "th", "zh")
+MODES = ("general", "coding", "vocab")
+
+
+def language_key(req: dict, engine=None) -> str:
+    """Validate before streaming and again at the line protocol boundary."""
+    if "language_profile" not in req and "language_mode" not in req:
+        return ""
+    code = req.get("language_profile")
+    mode = req.get("language_mode", "general")
+    if code not in LANGUAGES or mode not in MODES:
+        raise ValueError("language_profile: expected a supported language and general, coding or vocab mode")
+    info = getattr(engine, "info", None)
+    if isinstance(info, dict) and "context" in info and not info.get("language_packs"):
+        raise ValueError("language_profile: requires single-slot DFlash 2 with BASALT_LANGUAGE_PACKS")
+    return f" language_profile={code}.{mode}"
+
+
 def checked(req: dict, engine) -> dict[int, float]:
     """The request's bias, refused when this engine cannot apply it.  The engine reports its vocabulary size as
     INFO logit_bias=N (absent from a started engine: no support).  An engine that has not started (lazy load) or has
@@ -50,6 +68,7 @@ def checked(req: dict, engine) -> dict[int, float]:
     started = isinstance(info, dict) and "context" in info
     vocab = info.get("logit_bias") if started else None
     known = isinstance(vocab, int) and vocab > 1
+    language_key(req, engine)
     bias = normalize(req.get("logit_bias"), vocab if known else None)
     if bias and started and not known:
         raise ValueError("logit_bias: this engine build cannot apply token biases")

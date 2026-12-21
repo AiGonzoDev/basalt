@@ -24,6 +24,8 @@
 // values, so the same picks).  One ring set per session (a batch slot
 // or the main sequence).  Every call runs on the stream it is given.
 #pragma once
+#include <map>
+#include <memory>
 
 #include "basalt/kernels/q8_mma.hpp"
 
@@ -111,6 +113,9 @@ public:
     static uint64_t bind_bytes(const Dflash2Config& c, const FileRange& vocab, int64_t n_embd, int sessions, const NativeHead::Form& head,
                                int64_t n_vocab);
     /// A request's prompt: its latest tokens the list lacks take context rows (with a draft vocabulary).
+    bool has_languages() const { return !languages_.empty(); }
+    bool select_language(const std::string& key, const std::string& overrides,
+                         std::vector<float>& bias, std::string& err);
     void note_prompt(const int32_t* ids, int64_t n);
     bool on() const { return w_ != nullptr; }
     const Dflash2Config& config() const { return c_; }
@@ -270,7 +275,13 @@ private:
     const float* i8_scales_ = nullptr;
     // the draft vocabulary: position p of the head's list is token map[p]: the base list, the context rows (a ring), -1 padding
     FileRange vocab_;
-    Dflash2VocabMap vocab_map_;
+    Dflash2VocabMap stock_map_;
+    Dflash2VocabMap* active_map_ = &stock_map_;
+    struct Language {
+        Dflash2VocabMap map;
+        std::vector<float> general, coding;
+    };
+    std::map<std::string, std::unique_ptr<Language>> languages_;
     std::mutex from_mu_;                ///< guards from_, the per-session ring floor: the serving thread (slot ops, decode
                                         ///< windows) and the prompt-read thread both RMW it for the same session, and a
                                         ///< stale value makes attn_qk_prepare's slot p % cap_ land outside what was

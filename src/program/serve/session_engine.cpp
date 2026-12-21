@@ -124,6 +124,7 @@ int SessionRuntime::init_after_input() {
 void SessionRuntime::print_info() {
     // continuous: the slots are state slots over a KV pool; every request runs in a slot, a lone one too (its window is
     // the solo window), so no request moves between the solo session and a slot
+    if (sessions_[0]->language_packs()) std::printf("INFO language_packs=1\n");
     const bool continuous = o.batch > 0 && !sessions_[0]->kv_pool_line().empty();
     const std::string slots = o.batch > 0 ? " batch_slots=" + std::to_string(o.batch) + " slot_cache=" +
                                                 std::to_string(o.prompt_cache > 0 ? 1 : 0) + " slot0_solo=1 solo_any_slot=1" +

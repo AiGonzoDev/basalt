@@ -52,6 +52,8 @@ Flow Request::parse() {
     req_dyna_exp = 1.0f;
     req_smooth_factor = 0.0f;
     req_smooth_curve = 1.0f;
+    req_language.clear();
+    req_bias.clear();
     req_bias_present = false;
     req_reply = -1;         // reply=N: the ids past the first N are the reply this request continues, the server's close tokens included
     req_gprompt = -1;       // gprompt=N: the first N ids are the prompt, the rest tokens the request has already generated
@@ -85,6 +87,13 @@ Flow Request::parse() {
             const std::string key = tok.substr(0, eq);
             const float fv = std::strtof(tok.c_str() + eq + 1, nullptr);
             if (key == "logit_bias") { req_bias_text = tok.substr(eq + 1); req_bias_present = true; }
+            else if (key == "language_profile") {
+                req_language = tok.substr(eq + 1);
+                if (req_language.empty() || runtime_.o.batch > 1) {
+                    std::printf("ERR bad request: language_profile requires a name and a single slot\n");
+                    return Flow::next;
+                }
+            }
             else if (key == "grammar") req_grammar_text = tok.substr(eq + 1);
             else if (key == "script_filter") {
                 const std::string val = tok.substr(eq + 1);

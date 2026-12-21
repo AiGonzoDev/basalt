@@ -308,6 +308,10 @@ public:
     /// Another admission's prompt read follows at once (until the next end_prompt): buffers the read holds may stay for it.
     virtual void admissions_follow(bool more) { (void) more; }
     /// A logit bias (device copy, n_vocab floats) for the next draws; null clears it.
+    virtual bool language_packs() const { return false; }
+    virtual Result select_language(const std::string&, const std::string&, std::vector<float>&) {
+        return {Status::NotImplemented, "language profiles unavailable"};
+    }
     virtual Result set_logit_bias(const float* bias) { (void) bias; return {Status::NotImplemented, "this model takes no logit bias"}; }
     /// The control vector the engine loaded (`--control-vector-scaled`): the requests from here run with it (`on`) or
     /// as the stock model. Called between requests, before the prompt is read; a model without one ignores it.

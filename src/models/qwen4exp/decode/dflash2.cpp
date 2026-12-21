@@ -21,6 +21,10 @@
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <cmath>
+#include "basalt/core/logit_bias.hpp"
 #include <chrono>
 #include <climits>
 #include <cstring>
@@ -96,10 +100,82 @@ void Dflash2Drafter::head_logits(const void* x_q8_1, int rows, cudaStream_t s) {
         kernels::native_mmvq(head_->type(), head_->weights(), x_q8_1, logits_, (int) n_embd_, (int) n_vocab_, rows, s);
 }
 
+namespace {
+const char* language_dir() {
+    const char* dir = std::getenv("BASALT_LANGUAGE_PACKS");
+    return dir && *dir ? dir : nullptr;
+}
+
+bool load_language_bias(const std::string& path, int64_t n, std::vector<float>& bias, std::string& err) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    const auto size = in.tellg();
+    if (!in || size <= 0 || size > 16 * 1024 * 1024) { err = "missing or oversized " + path; return false; }
+    std::string data((size_t) size, '\0');
+    Json doc;
+    if (!in.seekg(0).read(data.data(), (std::streamsize) size) || !parse_json(data.data(), data.size(), doc, err))
+        return false;
+    const Json* values = doc.get("logit_bias");
+    if (!values || !values->is_object()) { err = "missing logit_bias in " + path; return false; }
+    bias.assign((size_t) n, 0.f);
+    for (const auto& [key, value] : values->members) {
+        const auto id = std::strtoull(key.c_str(), nullptr, 10);
+        if (id >= (uint64_t) n || std::to_string(id) != key || !value.is_number() ||
+            !std::isfinite(value.num()) || value.num() <= -100 || value.num() > 100) {
+            err = "invalid language bias in " + path;
+            return false;
+        }
+        bias[(size_t) id] = (float) value.num();
+    }
+    return true;
+}
+}  // namespace
+
+// Called between requests on the single-slot engine. Keep the selector's existing
+// device cache: unlisted IDs use the identical full mapped codebooks.
+bool Dflash2Drafter::select_language(const std::string& key, const std::string& overrides,
+                                     std::vector<float>& bias, std::string& err) {
+    auto* next = &stock_map_;
+    if (!key.empty()) {
+        auto it = languages_.find(key.substr(0, 2));
+        const auto mode = key.size() > 3 && key[2] == '.' ? key.substr(3) : "";
+        if (it == languages_.end() || (mode != "general" && mode != "coding" && mode != "vocab")) {
+            err = "unsupported language or mode";
+            return false;
+        }
+        auto& lang = *it->second;
+        next = &lang.map;
+        if (mode != "vocab") {
+            const auto& base = mode == "coding" ? lang.coding : lang.general;
+            if (overrides.empty()) bias = base;
+            else if (!parse_logit_bias(overrides, (int) n_vocab_, bias, err, &base)) return false;
+        }
+    }
+    if (next != active_map_) {
+        // Captured head graphs contain both the map address and the padded row count.
+        if (cudaDeviceSynchronize() != cudaSuccess) { err = "cannot drain previous draft"; return false; }
+        for (auto& graph : batch_graphs_) if (graph.exec) cudaGraphExecDestroy(graph.exec);
+        batch_graphs_.clear();
+        batch_warmed_ = false;
+        if (!parts_.empty() && parts_.back()) {
+            cudaGraphExecDestroy(parts_.back());
+            parts_.back() = nullptr;
+        }
+        active_map_ = next;
+    }
+    return true;
+}
+
 uint64_t Dflash2Drafter::bind_bytes(const Dflash2Config& c, const FileRange& vocab, int64_t n_embd, int sessions,
                                     const NativeHead::Form& head, int64_t n_vocab) {
     if (head.i8 && n_embd == kernels::head_topk::kHidden && c.top_k <= kernels::head_topk::kTop)
-        return Dflash2VocabMap::plan_bytes(vocab, n_vocab, c.top_k, c.block * std::min(std::max(sessions, 1), kBatchSlots));
+    {
+        const int columns = c.block * std::min(std::max(sessions, 1), kBatchSlots);
+        if (language_dir()) {
+            const int64_t rows = dflash2_listed_rows(n_vocab);
+            return 12ull * rows * 4 + kernels::head_topk::scratch_bytes(rows, columns);
+        }
+        return Dflash2VocabMap::plan_bytes(vocab, n_vocab, c.top_k, columns);
+    }
     return (uint64_t) c.block * (uint64_t) n_vocab * 4 + kernels::row_logprobs_scratch_floats(c.block, (int) n_vocab) * 4;
 }
 
@@ -112,6 +188,8 @@ bool Dflash2Drafter::bind(const NativeHead* head, int64_t n_vocab, std::string& 
     if (sel_rows_ != n_vocab) { err = "dflash2: the selector's vocabulary is not the target's"; return false; }
     head_ = head;
     destroy_batch_graphs();
+    active_map_ = &stock_map_;
+    languages_.clear();
     mask_x_set_ = false;   // the mask rows again from the embedding bound now
     n_vocab_ = n_vocab;
     bool ok = true;
@@ -119,8 +197,24 @@ bool Dflash2Drafter::bind(const NativeHead* head, int64_t n_vocab, std::string& 
     if (head->i8p() != nullptr && n_embd_ == kernels::head_topk::kHidden && c_.top_k <= kernels::head_topk::kTop) {
         // the int8 rows' 16 best per column, no logits: over the draft vocabulary's rows and the context rows when the pack
         // lists one, else over every row
-        if (!vocab_map_.init(vocab_, n_vocab, c_.top_k, "dflash2", err)) return false;
-        const int64_t scored = vocab_map_.on() ? vocab_map_.rows() : n_vocab;
+        if (!active_map_->init(vocab_, n_vocab, c_.top_k, "dflash2", err)) return false;
+        int64_t scored = active_map_->on() ? active_map_->rows() : n_vocab;
+        if (const char* dir = language_dir()) {
+            for (const char* code : {"ar", "el", "en", "fr", "he", "hi", "ja", "ko", "ru", "th", "zh"}) {
+                const std::string path = std::string(dir) + "/" + code;
+                auto lang = std::make_unique<Language>();
+                FileRange list;
+                if (!draft_list_read(path + ".bin", n_vocab, list, err) ||
+                    !lang->map.init(list, n_vocab, c_.top_k, code, err) ||
+                    !load_language_bias(path + ".bias.json", n_vocab, lang->general, err) ||
+                    !load_language_bias(path + ".coding.bias.json", n_vocab, lang->coding, err)) {
+                    err = path + ": " + err;
+                    return false;
+                }
+                scored = std::max(scored, lang->map.rows());
+                languages_.emplace(code, std::move(lang));
+            }
+        }
         topk_scr_ = dev(kernels::head_topk::scratch_bytes(scored, rows_max_), ok);
         if (!ok) { err = "dflash2: out of device memory for the head's top-k scratch"; return false; }
         i8_planes_ = static_cast<const uint8_t*>(head->i8p());
@@ -129,6 +223,7 @@ bool Dflash2Drafter::bind(const NativeHead* head, int64_t n_vocab, std::string& 
     }
     if (head->weights() == nullptr) { err = "dflash2: the int8 head's top-k takes a 2048-wide model and top_k 16 or less"; return false; }
     // the other heads score the whole vocabulary: a list given on its own (--draft-vocab) is refused, not ignored
+    if (language_dir()) { err = "language packs require the DFlash 2 INT8 indexed head"; return false; }
     if (vocab_.held) { err = "dflash2: --draft-vocab: this head scores the whole vocabulary"; return false; }
     logits_ = (float*) dev((size_t) B * n_vocab * 4, ok);
     lp_scr_ = (float*) dev(kernels::row_logprobs_scratch_floats(B, (int) n_vocab) * 4, ok);
@@ -137,7 +232,7 @@ bool Dflash2Drafter::bind(const NativeHead* head, int64_t n_vocab, std::string& 
 }
 
 void Dflash2Drafter::note_prompt(const int32_t* ids, int64_t n) {
-    vocab_map_.note_prompt(ids, n);
+    active_map_->note_prompt(ids, n);
 }
 
 void Dflash2Drafter::gemm(const Mat* const* w, const int64_t* rows, float* const* y, int n, int64_t K, const void* act,
@@ -474,8 +569,8 @@ void Dflash2Drafter::head_pick(cudaStream_t s, const kernels::CandidateDraw* dra
     const int64_t N = n_embd_;
     wg::norm_pack(x_ + N, norm_, c_.eps, N, D1, act_, xn_, s);
     if (topk_scr_ != nullptr) {
-        kernels::head_topk::run(static_cast<const uint16_t*>(act_), D1, D1, D1, i8_planes_, i8_scales_, vocab_map_.map(),
-                                vocab_map_.on() ? vocab_map_.rows() : n_vocab_, lp_, kernels::kLogprobStride, topk_scr_, s);
+        kernels::head_topk::run(static_cast<const uint16_t*>(act_), D1, D1, D1, i8_planes_, i8_scales_, active_map_->map(),
+                                active_map_->on() ? active_map_->rows() : n_vocab_, lp_, kernels::kLogprobStride, topk_scr_, s);
     } else {
         kernels::native_quantize_q8_1(xn_, hq_, (int) N, D1, s);
         head_logits(hq_, D1, s);
@@ -561,7 +656,7 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
     if (!draft_ok(cudaMemcpyAsync(tok_, h_meta_, (size_t) (1 + 3 * B) * 4, cudaMemcpyHostToDevice, s), err)) return false;
     const int32_t* pos3 = tok_ + 1;
     // a window keeps drafts (scored tokens), then the anchor: the one kept token the rows may lack
-    if (vocab_map_.on() && !vocab_map_.send(&anchor, 1, s, "dflash2", err)) return false;
+    if (active_map_->on() && !active_map_->send(&anchor, 1, s, "dflash2", err)) return false;
     if (!draft_ok(cudaMemcpyAsync(x_ + N, mask_x_, (size_t) D1 * N * 4, cudaMemcpyDeviceToDevice, s), err)) return false;
     // the first draft runs its kernels directly, so every kernel has run once before a capture
     if (parts_.empty() && rounds > 0) parts_.assign((size_t) c_.layers + 1, nullptr);
@@ -629,7 +724,7 @@ bool Dflash2Drafter::draft_batch(const int* sess, const int32_t* anchor, const i
         err = "dflash2: waiting on lane-0 event failed";
         return false;
     }
-    if (vocab_map_.on() && !vocab_map_.send(anchor, count, s, "dflash2", err)) return false;   // every pass's anchors in one upload
+    if (active_map_->on() && !active_map_->send(anchor, count, s, "dflash2", err)) return false;   // every pass's anchors in one upload
     blk_ = batch_block(count);
     const int pass = pass_slots(blk_);
     for (int i0 = 0; i0 < count; i0 += pass)
@@ -754,8 +849,8 @@ bool Dflash2Drafter::emit_draft_pass(const int* sess, const int64_t* pos, int co
         gemm(w, r, y, 1, N, act_, RB, lane_[0].ws, s);
     }
     if (topk_scr_ != nullptr) {   // rows 1 .. B - 1 of each block
-        kernels::head_topk::run(static_cast<const uint16_t*>(act_), count * D1, B, D1, i8_planes_, i8_scales_, vocab_map_.map(),
-                                vocab_map_.on() ? vocab_map_.rows() : n_vocab_, lp_, kernels::kLogprobStride, topk_scr_, s);
+        kernels::head_topk::run(static_cast<const uint16_t*>(act_), count * D1, B, D1, i8_planes_, i8_scales_, active_map_->map(),
+                                active_map_->on() ? active_map_->rows() : n_vocab_, lp_, kernels::kLogprobStride, topk_scr_, s);
     } else {   // the head's logits a block at a time (its rows are one block's)
         for (int i = 0; i < count; ++i) {
             const size_t r1 = (size_t) i * B + 1;

@@ -95,6 +95,25 @@ class Http(unittest.TestCase):
                 self.assertEqual(code, 200)
                 self.assertEqual(self.engine.requests[0][1][REQUEST_KEY], {7: -100.0, 9: 2.5})
 
+    def test_language_profiles(self):
+        for lang in "ar el en fr he hi ja ko ru th zh".split():
+            for mode in ("general", "coding", "vocab"):
+                keys = ProcessEngine.sampling_keys({"language_profile": lang, "language_mode": mode})
+                self.assertIn(f" language_profile={lang}.{mode}", keys)
+        self.assertNotIn("language_profile", ProcessEngine.sampling_keys({}))
+        self.assertIn(" language_profile=ru.general", ProcessEngine.sampling_keys({"language_profile": "ru"}))
+        for bad in ({"language_mode": "coding"}, {"language_profile": "xx"}, {"language_profile": "fr seed=23"},
+                    {"language_profile": "ru", "language_mode": "unknown"}):
+            self.assertEqual(self.post("/v1/chat/completions", stream=True, **bad)[0], 400)
+        self.engine.info = {"language_packs": 1, "context": 4096, "logit_bias": 256}
+        status, _ = self.post("/v1/chat/completions", language_profile="fr", language_mode="coding", logit_bias={"7": 0})
+        self.assertEqual(status, 200)
+        request = self.engine.requests[-1][1]
+        self.assertIn(" language_profile=fr.coding", ProcessEngine.sampling_keys(request))
+        self.assertEqual(request[REQUEST_KEY], {7: 0})
+        self.engine.info.pop("language_packs")
+        self.assertEqual(self.post("/v1/chat/completions", language_profile="ru")[0], 400)
+
     def test_no_bias_sends_none(self):
         for extra in ({}, {"logit_bias": {}}, {"logit_bias": None}):
             with self.subTest(extra=extra):

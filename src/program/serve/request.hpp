@@ -45,6 +45,7 @@ protected:
     float req_dyna_exp{};
     float req_smooth_factor{};
     float req_smooth_curve{};
+    std::string req_language{};
     std::string req_bias_text{};   // logit_bias=id:value,...: added to the verifier's logits (see ver.set_logit_bias)
     bool req_bias_present{};
     int64_t req_gprompt{};

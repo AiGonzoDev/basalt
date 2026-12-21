@@ -237,6 +237,14 @@ bool SessionRequest::checkpoint_mount(const ConvCheckpoint& c) {
 }
 
 Flow SessionRequest::set_sampling() {
+    if (!req_language.empty() || rt_.session().language_packs()) {
+        auto result = rt_.session().select_language(req_language, req_bias_present ? req_bias_text : "", req_bias);
+        if (!result.ok()) {
+            std::printf("ERR bad request: language_profile: %s\n", result.message.c_str());
+            return Flow::next;
+        }
+        req_bias_present = !req_bias.empty();
+    }
     hist_n = req_sp.penalty_last_n;
     const basalt::model::Result r = rt_.session().set_logit_bias(req_bias_present ? req_bias.data() : nullptr);
     if (!r.ok()) {

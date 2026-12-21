@@ -12,10 +12,15 @@ namespace basalt::core {
 // `id:value,id:value` -> one bias per vocabulary entry, added to the logits before the sampler chain.  Values are
 // -100..100; -100 bans the token (-inf), the others are added as given.  False with `err` set (and `out` empty) for
 // an id outside the vocabulary, a repeated id, a value out of range or not a number, or a list that bans everything.
-inline bool parse_logit_bias(const std::string& text, int vocab, std::vector<float>& out, std::string& err) {
+inline bool parse_logit_bias(const std::string& text, int vocab, std::vector<float>& out, std::string& err,
+                             const std::vector<float>* defaults = nullptr) {
     out.clear();
     if (text.empty() || vocab <= 0) { err = "empty logit_bias or invalid vocabulary"; return false; }
     std::vector<float> bias((size_t) vocab, 0.0f);
+    if (defaults) {
+        if (defaults->size() != bias.size()) { err = "wrong bias size"; return false; }
+        bias = *defaults;
+    }
     std::vector<bool> seen((size_t) vocab, false);
     const char* p = text.c_str();
     int banned = 0;
