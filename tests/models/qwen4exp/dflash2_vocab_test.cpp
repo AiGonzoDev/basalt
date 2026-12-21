@@ -226,7 +226,42 @@ static void rows() {
           "a prompt whose resident tokens follow its new ones: 768 rows taken, the new tokens kept");
 }
 
+static void transfer() {
+    constexpr int R = Dflash2CtxRows::kRows;
+    Dflash2CtxRows src, dst;
+    src.reset(4096, nullptr, 0);
+    const int32_t base[] = {7, 11, 12, 1030};
+    dst.reset(4096, base, 4);
+    for (int i = 0; i < R + 7; ++i) src.note(i);
+    dst.note(2048);
+    int32_t buf[R];
+    auto old = dst.stage(buf);
+    dst.sent(old);
+    dst.released();
+    check(dst.inherit_fifo(&src) == R - 4, "filter destination base after source wrap");
+    check(dst.scored(2048) == 0 && dst.scored(11) == 1 && dst.scored(8) == 2, "replace only dynamic rows");
+    auto u = dst.stage(buf);
+    check(u.spans == 1 && u.n[0] == R && buf[0] == 8 && buf[3] == 13 && buf[R-5] == 1029 &&
+          buf[R-4] == -1 && buf[R-1] == -1, "FIFO order and full upload including cleared tail");
+    dst.released();
+    u = dst.stage(buf);
+    check(u.n[0] == R, "retry a failed transfer");
+    dst.sent(u);
+    dst.released();
+    check(dst.stage(buf).spans == 0, "no redundant upload");
+    for (int i = 0; i < 5; ++i) dst.note(3000 + i);
+    check(dst.scored(8) == 0 && dst.scored(9) == 2 && src.scored(8) == 2, "evict oldest, preserve source");
+    src.reset(4096, nullptr, 0);
+    src.note(11);
+    check(dst.inherit_fifo(&src) == 0 && dst.stage(buf).n[0] == R &&
+          std::all_of(buf, buf + R, [](int id) { return id == -1; }), "all filtered clears stale device IDs");
+    dst.released();
+    dst.note(2048);
+    check(dst.inherit_fifo(nullptr) == 0 && dst.scored(2048) == 0, "new session clears ring");
+}
+
 int main() {
+    transfer();
     std::printf("qwen4exp_dflash2_vocab_test:\n");
     LanguageCache cache;
     std::string error;

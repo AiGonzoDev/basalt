@@ -59,6 +59,21 @@ General example for `all`
 
 Supported codes are ar, el, en, fr, he, hi, ja, ko, ru, th and zh. Modes are general (default D), coding (C) and vocab (draft IDs only). Request logit_bias entries override individual profile entries, including explicit zero. Omit both language fields to restore the startup vocabulary and ordinary request bias. Native GEN accepts `language_profile=ru.coding`. Bias applies throughout generation. MTP, DMTP and concurrent mixed-language batches are outside this implementation.
 
+## Transferring the draft ring
+
+`BASALT_LANGUAGE_RING=independent` (A, default) keeps a separate FIFO per language. Set `BASALT_LANGUAGE_RING=fifo` (B) to replace the next map's dynamic rows with the current FIFO when switching languages during a direct live conversation continuation. The transfer preserves age order, skips IDs already covered by the destination base tier and refreshes all 1,024 dynamic IDs (4 KiB, including cleared slots). The engine can still add prompt and anchor IDs after transfer. There are no frequency counters.
+
+Use B with one active conversation and prompt caching enabled. A fresh request, checkpoint rewind or restore from a different conversation clears the incoming dynamic rows in B. Reusing the same map during a direct continuation keeps its FIFO. Set `BASALT_LANGUAGE_RING_TRACE=1` for transfer counts in stderr. No token IDs are logged by this switch.
+
+Run each arm in a fresh process. The harness selects all_code, union and one slot. It appends actual assistant tokens to the same history, leaving room for subsequent turns. Add `--reverse` for the reverse order or `--stress` for a synthetic rare-field catalog.
+
+```sh
+python3 tools/bench_language_ring.py bin/basalt "$MODEL" "$PACKS" "$CODE_ONLY" --ring independent
+python3 tools/bench_language_ring.py bin/basalt "$MODEL" "$PACKS" "$CODE_ONLY" --ring fifo
+```
+
+[Measured transfer counts, speed and acceptance](language-ring-results.md)
+
 ## Reproduce the comparison
 
 Run from the Basalt checkout with the same model, tools and suite for both binaries. Use `--code --modes coding` to run the programming prompts, or `--only ru,en` to limit the run to two languages. The harness writes JSON lines with response hashes, prompt length, decode milliseconds and draft counters. It drives the native protocol directly.

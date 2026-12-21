@@ -79,6 +79,7 @@ public:
         for (int64_t i = 0; i < n_base; ++i) scored_[(size_t) base[i]] = 1;
         ring_.assign((size_t) kRows, -1);
         at_ = sent_ = 0;
+        refresh_ = false;
         busy_ = false;
     }
 
@@ -112,13 +113,31 @@ public:
         }
     }
 
+    // Replace the dynamic rows, preserving FIFO order after wraparound. The
+    // destination's static tier always wins. A null source starts a fresh session.
+    int64_t inherit_fifo(const Dflash2CtxRows* source) {
+        if (source == this) return size();
+        for (auto& id : ring_) {
+            if (id >= 0) scored_[(size_t) id] = 0;
+            id = -1;
+        }
+        at_ = sent_ = 0;
+        refresh_ = true; // upload the -1 tail too, even if every incoming ID was filtered
+        if (source) {
+            for (int64_t i = source->at_ - source->size(); i < source->at_; ++i)
+                note(source->row(i % kRows));
+        }
+        return size();
+    }
+    int64_t size() const { return std::min(at_, kRows); }
+
     /// The rows noted since the last upload, copied into `stage` (kRows ids, each at its ring position); nothing while
     /// the staging is in use.  The staging is then in use until `released`.
     Upload stage(int32_t* stage) {
         Upload u;
-        const int64_t n = std::min(at_ - sent_, kRows);
+        const int64_t n = refresh_ ? kRows : std::min(at_ - sent_, kRows);
         if (busy_ || n == 0) return u;
-        const int64_t first = (at_ - n) % kRows, n1 = std::min(n, kRows - first);
+        const int64_t first = refresh_ ? 0 : (at_ - n) % kRows, n1 = std::min(n, kRows - first);
         u.first[0] = first;
         u.n[0] = n1;
         u.spans = 1;
@@ -133,7 +152,7 @@ public:
         return u;
     }
     /// The upload's copies are queued: its rows count as sent.
-    void sent(const Upload& u) { sent_ = std::max(sent_, u.upto); }
+    void sent(const Upload& u) { sent_ = std::max(sent_, u.upto); refresh_ = false; }
     /// The upload's copies have run (or never will): the staging may be rewritten.
     void released() { busy_ = false; }
     bool busy() const { return busy_; }
@@ -147,6 +166,7 @@ private:
     std::vector<uint8_t> scored_;   ///< token id -> 0, 1, 2 (3 only inside note_prompt)
     std::vector<int32_t> ring_;
     int64_t at_ = 0, sent_ = 0;     ///< tokens noted, and noted before the last upload
+    bool refresh_ = false;
     bool busy_ = false;
 };
 

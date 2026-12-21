@@ -309,7 +309,7 @@ public:
     virtual void admissions_follow(bool more) { (void) more; }
     /// A logit bias (device copy, n_vocab floats) for the next draws; null clears it.
     virtual bool language_packs() const { return false; }
-    virtual Result select_language(const std::string&, const std::string&, std::vector<float>&) {
+    virtual Result select_language(const std::string&, const std::string&, std::vector<float>&, bool) {
         return {Status::NotImplemented, "language profiles unavailable"};
     }
     virtual Result set_logit_bias(const float* bias) { (void) bias; return {Status::NotImplemented, "this model takes no logit bias"}; }

@@ -238,7 +238,8 @@ bool SessionRequest::checkpoint_mount(const ConvCheckpoint& c) {
 
 Flow SessionRequest::set_sampling() {
     if (!req_language.empty() || rt_.session().language_packs()) {
-        auto result = rt_.session().select_language(req_language, req_bias_present ? req_bias_text : "", req_bias);
+        auto result = rt_.session().select_language(req_language, req_bias_present ? req_bias_text : "", req_bias,
+                                                    !turn_anchor && !incoming && slot_source < 0);
         if (!result.ok()) {
             std::printf("ERR bad request: language_profile: %s\n", result.message.c_str());
             return Flow::next;

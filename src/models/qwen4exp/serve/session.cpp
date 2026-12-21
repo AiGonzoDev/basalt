@@ -594,10 +594,10 @@ bool Session::language_packs() const {
     return e_.df_on && e_.o.batch <= 1 && e_.dflash2.has_languages();
 }
 
-Result Session::select_language(const std::string& key, const std::string& overrides, std::vector<float>& bias) {
+Result Session::select_language(const std::string& key, const std::string& overrides, std::vector<float>& bias, bool continued) {
     if (!language_packs()) return {Status::Error, "requires single-slot DFlash 2 with language packs"};
     std::string err;
-    if (!e_.dflash2.select_language(key, overrides, bias, err)) return {Status::Error, err};
+    if (!e_.dflash2.select_language(key, overrides, bias, continued, err)) return {Status::Error, err};
     return {};
 }
 

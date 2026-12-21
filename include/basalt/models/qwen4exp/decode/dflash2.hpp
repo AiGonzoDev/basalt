@@ -115,7 +115,7 @@ public:
     /// A request's prompt: its latest tokens the list lacks take context rows (with a draft vocabulary).
     bool has_languages() const { return !languages_.empty(); }
     bool select_language(const std::string& key, const std::string& overrides,
-                         std::vector<float>& bias, std::string& err);
+                         std::vector<float>& bias, bool continued, std::string& err);
     void note_prompt(const int32_t* ids, int64_t n);
     bool on() const { return w_ != nullptr; }
     const Dflash2Config& config() const { return c_; }
@@ -280,6 +280,7 @@ private:
     // Only the final solo graph captures a language-specific head map.
     std::map<Dflash2VocabMap*, cudaGraphExec_t> parked_heads_;
     int active_id_ = 0;
+    bool carry_fifo_ = false, trace_fifo_ = false;
     struct Language {
         int id = 0;
         Dflash2VocabMap map;

@@ -62,7 +62,7 @@ public:
     basalt::model::Result copy_logits(int row, float* out) override;
     basalt::model::Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) override;
     bool language_packs() const override;
-    basalt::model::Result select_language(const std::string&, const std::string&, std::vector<float>&) override;
+    basalt::model::Result select_language(const std::string&, const std::string&, std::vector<float>&, bool) override;
     basalt::model::Result set_logit_bias(const float* bias) override;
     basalt::core::DecodeHostTiming::AdaptStats decode_adapt_stats() const override;
     void set_control_vector(bool on) override { basalt::kernels::cvec_set_enabled(on); }

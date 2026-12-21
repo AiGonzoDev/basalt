@@ -85,6 +85,23 @@ public:
         n_rows_ = 0;
     }
 
+    // Only at a single-slot request boundary, after retiring draft scratch.
+    bool inherit_fifo(Dflash2VocabMap* source, bool trace, std::string& err) {
+        if (!on() || source == this) return true;
+        if (!drain_upload("dflash2", err)) return false;
+        if (!source || !source->on()) {
+            const std::lock_guard<std::mutex> lock(ctx_mu_);
+            ctx_.inherit_fifo(nullptr);
+            return true;
+        }
+        const std::scoped_lock lock(ctx_mu_, source->ctx_mu_);
+        const auto count = source->ctx_.size();
+        const auto kept = ctx_.inherit_fifo(&source->ctx_);
+        if (trace) basalt::log::info("basalt dflash2", "fifo source=%lld kept=%lld filtered=%lld",
+                                     (long long) count, (long long) kept, (long long) (count - kept));
+        return true;
+    }
+
     /// Notes a prompt's latest unlisted tokens into the context ring (safe beside concurrent `send` calls).
     void note_prompt(const int32_t* ids, int64_t n) {
         if (map_ == nullptr || ids == nullptr) return;
@@ -94,15 +111,7 @@ public:
 
     /// Notes `anchors` (n >= 0) and uploads any newly noted context rows into `map_` on `s`, ahead of the draft.
     bool send(const int32_t* anchors, int n, cudaStream_t s, const char* tag, std::string& err) {
-        if (stage_pending_) {   // the last upload's copies read the staging until the stream passes its event
-            if (cudaEventSynchronize(stage_done_) != cudaSuccess) {
-                err = std::string(tag) + ": the context rows' upload failed";
-                return false;
-            }
-            stage_pending_ = false;
-            const std::lock_guard<std::mutex> lock(ctx_mu_);
-            ctx_.released();
-        }
+        if (!drain_upload(tag, err)) return false;
         Dflash2CtxRows::Upload u;
         {
             const std::lock_guard<std::mutex> lock(ctx_mu_);
@@ -139,6 +148,18 @@ public:
     int64_t rows() const { return n_rows_; }
 
 private:
+    bool drain_upload(const char* tag, std::string& err) {
+        if (stage_pending_) {   // the last upload's copies read the staging until the stream passes its event
+            if (cudaEventSynchronize(stage_done_) != cudaSuccess) {
+                err = std::string(tag) + ": the context rows' upload failed";
+                return false;
+            }
+            stage_pending_ = false;
+            const std::lock_guard<std::mutex> lock(ctx_mu_);
+            ctx_.released();
+        }
+        return true;
+    }
     int32_t* map_ = nullptr;
     int64_t n_base_ = 0, n_rows_ = 0;
     Dflash2CtxRows ctx_;

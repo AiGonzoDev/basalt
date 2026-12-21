@@ -132,7 +132,7 @@ bool load_language_bias(const std::string& path, int64_t n, std::vector<float>& 
 // Called between requests on the single-slot engine. Keep the selector's existing
 // device cache: unlisted IDs use the identical full mapped codebooks.
 bool Dflash2Drafter::select_language(const std::string& key, const std::string& overrides,
-                                     std::vector<float>& bias, std::string& err) {
+                                     std::vector<float>& bias, bool continued, std::string& err) {
     auto* next = &stock_map_;
     int id = 0;
     if (!key.empty()) {
@@ -151,9 +151,11 @@ bool Dflash2Drafter::select_language(const std::string& key, const std::string& 
             else if (!parse_logit_bias(overrides, (int) n_vocab_, bias, err, &base)) return false;
         }
     }
-    if (next != active_map_) {
+    if (next != active_map_ || (carry_fifo_ && !continued)) {
         // A completed take already drained the draft. Only unfinished scratch needs a wait.
         if (!retire_scratch(err)) return false;
+        if (carry_fifo_ && !next->inherit_fifo(continued ? active_map_ : nullptr, trace_fifo_, err)) return false;
+        if (next == active_map_) return true;
         if (!parts_.empty()) {
             std::swap(parked_heads_[active_map_], parts_.back());
             std::swap(parts_.back(), parked_heads_[next]);
@@ -191,6 +193,7 @@ bool Dflash2Drafter::bind(const NativeHead* head, int64_t n_vocab, std::string& 
     head_ = head;
     destroy_batch_graphs();
     active_map_ = &stock_map_;
+    carry_fifo_ = trace_fifo_ = false;
     languages_.clear();
     mask_x_set_ = false;   // the mask rows again from the embedding bound now
     n_vocab_ = n_vocab;
@@ -204,6 +207,13 @@ bool Dflash2Drafter::bind(const NativeHead* head, int64_t n_vocab, std::string& 
         if (const char* dir = language_dir()) {
             LanguageCache config;
             if (!config.read(err)) return false;
+            const char* ring = std::getenv("BASALT_LANGUAGE_RING");
+            carry_fifo_ = ring && std::string(ring) == "fifo";
+            if (ring && !carry_fifo_ && std::string(ring) != "independent") {
+                err = "BASALT_LANGUAGE_RING must be independent or fifo";
+                return false;
+            }
+            trace_fifo_ = std::getenv("BASALT_LANGUAGE_RING_TRACE") != nullptr;
             for (const auto& [code, coding_only] : config.coding_only) {
                 const std::string path = std::string(dir) + "/" + code;
                 auto lang = std::make_unique<Language>();
