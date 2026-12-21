@@ -13,6 +13,8 @@ Set these variables on the native engine process. Use a trusted directory. Witho
 
 ## Limit memory use
 
+See [RTX 5090 throughput, acceptance and memory measurements](language-cache-results.md).
+
 | BASALT_LANGUAGES | Files loaded |
 | --- | --- |
 | `all` (default) | 11 vocabularies, General D and Coding C |
