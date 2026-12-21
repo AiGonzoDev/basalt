@@ -277,7 +277,11 @@ private:
     FileRange vocab_;
     Dflash2VocabMap stock_map_;
     Dflash2VocabMap* active_map_ = &stock_map_;
+    // Only the final solo graph captures a language-specific head map.
+    std::map<Dflash2VocabMap*, cudaGraphExec_t> parked_heads_;
+    int active_id_ = 0;
     struct Language {
+        int id = 0;
         Dflash2VocabMap map;
         std::vector<float> general, coding;
     };

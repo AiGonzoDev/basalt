@@ -19,6 +19,7 @@
 #include "basalt/models/qwen4exp/decode/dflash2_checks.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 
+#include "basalt/models/qwen4exp/decode/language_cache.hpp"
 #include <algorithm>
 #include <chrono>
 #include <climits>
@@ -233,14 +234,24 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     const uint64_t cut[2] = {std::min(pred_off, succ_off), std::max(pred_off, succ_off)};   // in the section's order
     std::vector<int32_t> listed;
     // the shortlist keeps the device offsets past each cut aligned, and takes codebooks that do not overlap
-    bool shortlist = dflash2_head_mode(vocab_.empty() ? 0 : vocab_.size()) == Dflash2Head::Listed &&
+    LanguageCache config;
+    if (!config.read(err)) return false;
+    bool shortlist = config.policy != "full" && dflash2_head_mode(vocab_.empty() ? 0 : vocab_.size()) == Dflash2Head::Listed &&
                      table_bytes % 256 == 0 && cut[0] + table_bytes <= cut[1];
     if (shortlist) {
         if (!dflash2_read_list(vocab_, sel_rows_, c_.top_k, listed, err)) return false;
+        if (!config.extend(listed, sel_rows_, c_.top_k, err)) return false;
         if (!map_selector_codebooks(pred_data, succ_data, table_bytes)) {
             basalt::log::warn("basalt dflash2", "selector codebooks could not be mapped; using device tables");
             shortlist = false;
         }
+    }
+    if (language_dir()) {
+        const size_t rows = shortlist ? listed.size() : (size_t) sel_rows_;
+        const size_t bytes = rows * c_.rank * 4 + (shortlist ? (size_t) sel_rows_ * 4 : 0);
+        basalt::log::info("basalt dflash2", "language selector %s, %zu profiles, %zu rows, %.2f MiB GPU, %.2f MiB pinned",
+                          shortlist ? config.policy.c_str() : "full", config.coding_only.size(), rows,
+                          bytes / 1048576.0, shortlist ? 2 * table_bytes / 1048576.0 : 0.);
     }
     // a span's place on the device: the section's offset less the cut codebooks before it
     auto dev_off = [&](uint64_t off) {

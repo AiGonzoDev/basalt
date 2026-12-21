@@ -3,6 +3,7 @@
 // the start deals them, or each card's layers and cache at the start's layer split, and the host's share, all from the
 // pack's metadata and small sections.
 #include "basalt/core/alloc_granule.hpp"
+#include "basalt/models/qwen4exp/decode/language_cache.hpp"
 #include "basalt/core/elastic_kv.hpp"
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/ram_load.hpp"
@@ -337,7 +338,7 @@ struct PlanPack {
     core::NativeHead::Form head_form;
     bool dflash2 = false;   // the block drafter runs (run_engine; the default --spec is 8)
     core::Dflash2Config dc;
-    uint64_t dflash2_book = 0, dflash2_all = 0;
+    uint64_t dflash2_book = 0, dflash2_all = 0, selector_cache = 0;
     core::ModelGeometry draft;   // the MTP drafter's, where the block drafter does not run
     bool has_mtp = false;
     uint64_t mtp_layer = 0;
@@ -407,6 +408,21 @@ void read_pack(const model::MemoryAsk& ask, const Options& o, bool split, PlanPa
         if (!core::Dflash2Config::from_meta(meta, g, k.srcs.dflash2.bytes, k.dc, err)) return refuse(err);
         const core::Json* d2 = meta.get("dflash2");
         k.dflash2_book = tensor_bytes(d2 ? d2->get("tensors") : nullptr, "candidate_selector.predecessor_codebook");
+        if (core::language_dir()) {
+            core::LanguageCache config;
+            if (!config.read(err)) return refuse(err);
+            if (config.policy == "full" || k.srcs.mtp_draft_vocab.empty()) {
+                k.dflash2_book = 0;  // the full codebooks stay in the device section
+            } else {
+                auto list = k.srcs.mtp_draft_vocab;
+                if (!o.draft_vocab.empty() && !core::draft_list_read(o.draft_vocab, k.n_vocab, list, err)) return refuse(err);
+                std::vector<int32_t> ids;
+                if (!core::dflash2_read_list(list, k.n_vocab, k.dc.top_k, ids, err) ||
+                    !config.extend(ids, k.n_vocab, k.dc.top_k, err)) return refuse(err);
+                k.selector_cache = 2 * core::cuda_malloc_bytes(ids.size() * k.dc.rank * 2)
+                                   + core::cuda_malloc_bytes(k.n_vocab * 4);
+            }
+        }
         k.dflash2_all = core::Dflash2Drafter::plan_bytes(k.dc, g, sessions, window_rows(o), k.srcs.dflash2.bytes, head);
     }
     k.has_mtp = !k.srcs.mtp_dense.empty() && !k.srcs.mtp_dense_index.empty() && !k.srcs.mtp_experts.empty() && !k.dflash2;
@@ -511,7 +527,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     // the block drafter when speculation is on
     const bool dflash2 = k.dflash2;
     if (dflash2) {
-        c.weights += core::cuda_malloc_bytes(srcs.dflash2.bytes - 2 * k.dflash2_book);
+        c.weights += core::cuda_malloc_bytes(srcs.dflash2.bytes - 2 * k.dflash2_book) + k.selector_cache;
         c.workspace += k.dflash2_all - srcs.dflash2.bytes;
         p.host.pinned += 2 * k.dflash2_book;
     }

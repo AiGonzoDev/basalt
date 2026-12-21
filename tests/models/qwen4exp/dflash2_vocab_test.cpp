@@ -2,6 +2,7 @@
 // malformed and valid lists, the lists bind refuses, and the context rows' uploads (a prompt noted while a copy is pending, the ring wrapping, a failed
 // submission) - host only, the device copies played back in order.
 #include "basalt/models/qwen4exp/decode/dflash2_vocab.hpp"
+#include "basalt/models/qwen4exp/decode/language_cache.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -227,6 +228,20 @@ static void rows() {
 
 int main() {
     std::printf("qwen4exp_dflash2_vocab_test:\n");
+    LanguageCache cache;
+    std::string error;
+    check(cache.configure(nullptr, nullptr, error) && cache.coding_only.size() == 11 && cache.policy == "base",
+          "default profile set and memory policy");
+    check(cache.configure("all_code", "union", error) && cache.coding_only.size() == 11 &&
+          std::all_of(cache.coding_only.begin(), cache.coding_only.end(), [](const auto& pair) { return pair.second; }),
+          "coding bias only for every language");
+    check(cache.configure("ru_code,en_code", "base", error) && cache.coding_only.size() == 2 &&
+          cache.coding_only.at("ru") && cache.coding_only.at("en"), "two coding profiles");
+    check(cache.configure("ru_code,en,ru,en_code", "full", error) && cache.coding_only.size() == 2 &&
+          !cache.coding_only.at("ru") && !cache.coding_only.at("en"), "one map for both modes");
+    for (auto bad : {"", "ru,", ",en", "en,,ru", "all,fr", "xx", "../ru", "ru_coding"})
+        check(!cache.configure(bad, "base", error), "invalid profile list rejected");
+    check(!cache.configure("ru", "typo", error), "invalid selector policy rejected");
     lists();
     rows();
     std::printf("%s\n", failures ? "FAILED" : "all passed");

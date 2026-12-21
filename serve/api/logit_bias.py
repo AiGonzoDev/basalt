@@ -52,11 +52,25 @@ def language_key(req: dict, engine=None) -> str:
         return ""
     code = req.get("language_profile")
     mode = req.get("language_mode", "general")
+    if isinstance(code, str) and code.endswith("_code"):
+        if "language_mode" in req and mode != "coding":
+            raise ValueError("language_profile: _code requires coding mode")
+        code, mode = code[:-5], "coding"
     if code not in LANGUAGES or mode not in MODES:
         raise ValueError("language_profile: expected a supported language and general, coding or vocab mode")
     info = getattr(engine, "info", None)
     if isinstance(info, dict) and "context" in info and not info.get("language_packs"):
         raise ValueError("language_profile: requires single-slot DFlash 2 with BASALT_LANGUAGE_PACKS")
+    names = info.get("language_list", "all") if isinstance(info, dict) else "all"
+    if names not in ("all", "all_code"):
+        selected = names.split(",")
+        if code not in selected and code + "_code" not in selected:
+            raise ValueError(f"language_profile: {code} was not loaded")
+        only_coding = code not in selected
+    else:
+        only_coding = names == "all_code"
+    if only_coding and mode == "general" and "language_mode" in req:
+        raise ValueError(f"language_profile: general bias for {code} was not loaded")
     return f" language_profile={code}.{mode}"
 
 

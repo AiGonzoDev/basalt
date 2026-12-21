@@ -20,6 +20,7 @@
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
+#include "basalt/models/qwen4exp/decode/language_cache.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -55,6 +56,9 @@ void Dflash2Drafter::destroy_batch_graphs() {
     for (cudaGraphExec_t g : parts_)
         if (g) cudaGraphExecDestroy(g);
     parts_.clear();
+    for (auto& pair : parked_heads_) if (pair.second) cudaGraphExecDestroy(pair.second);
+    parked_heads_.clear();
+    active_id_ = 0;
 }
 
 Dflash2Drafter::~Dflash2Drafter() {
@@ -101,11 +105,6 @@ void Dflash2Drafter::head_logits(const void* x_q8_1, int rows, cudaStream_t s) {
 }
 
 namespace {
-const char* language_dir() {
-    const char* dir = std::getenv("BASALT_LANGUAGE_PACKS");
-    return dir && *dir ? dir : nullptr;
-}
-
 bool load_language_bias(const std::string& path, int64_t n, std::vector<float>& bias, std::string& err) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     const auto size = in.tellg();
@@ -135,6 +134,7 @@ bool load_language_bias(const std::string& path, int64_t n, std::vector<float>& 
 bool Dflash2Drafter::select_language(const std::string& key, const std::string& overrides,
                                      std::vector<float>& bias, std::string& err) {
     auto* next = &stock_map_;
+    int id = 0;
     if (!key.empty()) {
         auto it = languages_.find(key.substr(0, 2));
         const auto mode = key.size() > 3 && key[2] == '.' ? key.substr(3) : "";
@@ -144,22 +144,21 @@ bool Dflash2Drafter::select_language(const std::string& key, const std::string& 
         }
         auto& lang = *it->second;
         next = &lang.map;
+        id = lang.id;
         if (mode != "vocab") {
-            const auto& base = mode == "coding" ? lang.coding : lang.general;
+            const auto& base = mode == "coding" || lang.general.empty() ? lang.coding : lang.general;
             if (overrides.empty()) bias = base;
             else if (!parse_logit_bias(overrides, (int) n_vocab_, bias, err, &base)) return false;
         }
     }
     if (next != active_map_) {
-        // Captured head graphs contain both the map address and the padded row count.
-        if (cudaDeviceSynchronize() != cudaSuccess) { err = "cannot drain previous draft"; return false; }
-        for (auto& graph : batch_graphs_) if (graph.exec) cudaGraphExecDestroy(graph.exec);
-        batch_graphs_.clear();
-        batch_warmed_ = false;
-        if (!parts_.empty() && parts_.back()) {
-            cudaGraphExecDestroy(parts_.back());
-            parts_.back() = nullptr;
+        // A completed take already drained the draft. Only unfinished scratch needs a wait.
+        if (!retire_scratch(err)) return false;
+        if (!parts_.empty()) {
+            std::swap(parked_heads_[active_map_], parts_.back());
+            std::swap(parts_.back(), parked_heads_[next]);
         }
+        active_id_ = id;
         active_map_ = next;
     }
     return true;
@@ -172,7 +171,10 @@ uint64_t Dflash2Drafter::bind_bytes(const Dflash2Config& c, const FileRange& voc
         const int columns = c.block * std::min(std::max(sessions, 1), kBatchSlots);
         if (language_dir()) {
             const int64_t rows = dflash2_listed_rows(n_vocab);
-            return 12ull * rows * 4 + kernels::head_topk::scratch_bytes(rows, columns);
+            LanguageCache config;
+            std::string err;
+            const size_t count = config.read(err) ? config.coding_only.size() : 11;
+            return (1 + count) * rows * 4 + kernels::head_topk::scratch_bytes(rows, columns);
         }
         return Dflash2VocabMap::plan_bytes(vocab, n_vocab, c.top_k, columns);
     }
@@ -200,13 +202,16 @@ bool Dflash2Drafter::bind(const NativeHead* head, int64_t n_vocab, std::string& 
         if (!active_map_->init(vocab_, n_vocab, c_.top_k, "dflash2", err)) return false;
         int64_t scored = active_map_->on() ? active_map_->rows() : n_vocab;
         if (const char* dir = language_dir()) {
-            for (const char* code : {"ar", "el", "en", "fr", "he", "hi", "ja", "ko", "ru", "th", "zh"}) {
+            LanguageCache config;
+            if (!config.read(err)) return false;
+            for (const auto& [code, coding_only] : config.coding_only) {
                 const std::string path = std::string(dir) + "/" + code;
                 auto lang = std::make_unique<Language>();
+                lang->id = (int) languages_.size() + 1;
                 FileRange list;
                 if (!draft_list_read(path + ".bin", n_vocab, list, err) ||
-                    !lang->map.init(list, n_vocab, c_.top_k, code, err) ||
-                    !load_language_bias(path + ".bias.json", n_vocab, lang->general, err) ||
+                    !lang->map.init(list, n_vocab, c_.top_k, code.c_str(), err) ||
+                    (!coding_only && !load_language_bias(path + ".bias.json", n_vocab, lang->general, err)) ||
                     !load_language_bias(path + ".coding.bias.json", n_vocab, lang->coding, err)) {
                     err = path + ": " + err;
                     return false;
@@ -896,6 +901,7 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
         key.reserve((size_t) count + 1);
         key.push_back(out0);
         key.push_back(B);
+        key.push_back(active_id_);
         for (int i = 0; i < count; ++i) key.push_back(sess[i]);
         BatchGraph* bg = nullptr;
         for (BatchGraph& g : batch_graphs_)

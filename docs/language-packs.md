@@ -1,6 +1,6 @@
 # Per-request Qwen4 language packs
 
-This fork can switch DFlash 2 draft IDs and target logit bias between requests on a single INT8 indexed head. Use one GPU and `--max-running 1`. Every language has an independent 1,024-token context ring. The target and drafter share the same INT8 weights and scales. The selector keeps its original GPU cache and uses the existing mapped host codebooks on misses. Switching drains outstanding work and invalidates graphs that captured the previous map. The model stays loaded.
+This fork can switch DFlash 2 draft IDs and target logit bias between requests on a single INT8 indexed head. Use one GPU and `--max-running 1`. Every language has an independent 1,024-token context ring. The target and drafter share the same INT8 weights and scales. The default selector uses its original GPU cache and mapped host tables on misses. Switching waits for outstanding draft scratch only. Captured solo head graphs are parked by vocabulary map, and batch graph keys include the map ID. The existing limit of 16 batch graphs still applies. The model stays loaded.
 
 Generate profiles **from the same pack** using [llm-language-packs](https://github.com/AiGonzoDev/llm-language-packs/blob/main/BIAS.md). In that project's Python environment, set BASALT to this checkout and run from the language pack repository.
 
@@ -9,9 +9,47 @@ PYTHONPATH="$BASALT/tools" python3 qwen_draft_vocab.py "$MODEL" ./profiles --lan
 BASALT_LANGUAGE_PACKS="$PWD/profiles" "$BASALT/bin/basalt" serve "$MODEL" --drafter dflash2 --max-running 1 --max-context 131072 --kv int8
 ```
 
-Set the environment variable on the native engine process. Use a trusted directory with all 11 .bin files and both .bias.json and .coding.bias.json for each language. ID bounds cannot establish tokenizer identity. Restart to replace files. The engine advertises `INFO language_packs=1` when available.
+Set these variables on the native engine process. Use a trusted directory. Without `BASALT_LANGUAGE_PACKS` the feature is off. Each selected language needs its own `.bin` and `.coding.bias.json`. General mode also needs `.bias.json`. ID bounds cannot establish tokenizer identity. Restart to replace files. The engine advertises `INFO language_packs=1` when available.
 
-Chat Completions example
+## Limit memory use
+
+| BASALT_LANGUAGES | Files loaded |
+| --- | --- |
+| `all` (default) | 11 vocabularies, General D and Coding C |
+| `all_code` | 11 vocabularies, Coding C only |
+| `ru_code,en_code` | Two vocabularies and two Coding C profiles |
+| `ru,en` | Two vocabularies and both bias modes |
+| `ru_code,fr` | Russian Coding C, French D and C |
+
+For a coding-only server generate a new directory and start with the following options.
+
+```sh
+PYTHONPATH="$BASALT/tools" python3 qwen_draft_vocab.py "$MODEL" ./code-packs --language all --profile coding
+BASALT_LANGUAGE_PACKS="$PWD/code-packs" BASALT_LANGUAGES=all_code BASALT_LANGUAGE_SELECTOR=union \
+  "$BASALT/bin/basalt" serve "$MODEL" --drafter dflash2 --max-running 1 --max-context 131072 --kv int8
+```
+
+Choose the device selector cache independently. The selected vocabularies share both the output head and one pair of selector tables. Only the active draft list plus its context rows is scored.
+
+| BASALT_LANGUAGE_SELECTOR | Device rows | Pinned host tables |
+| --- | --- | --- |
+| `base` (default) | Startup vocabulary | Full |
+| `union` | Startup vocabulary plus selected first tiers, deduplicated | Full |
+| `full` | All rows regardless of language list | None |
+
+Use `base` on tight VRAM budgets. `union` scales with the selected languages. `full` can free pinned system RAM at the cost of more GPU memory. Larger allocations can displace experts or KV capacity. Inspect the startup line containing `language selector` for actual table sizes. These figures exclude graph allocations and runtime scratch.
+
+## Chat Completions
+
+Coding example for either `all_code` or `ru_code,en_code`
+
+```json
+{"model":"qwen4","language_profile":"ru_code","messages":[{"role":"user","content":"Напиши функцию Python и объясни сложность."}]}
+```
+
+The suffix `_code` is shorthand for `language_mode=coding`. For coding-only languages a bare language name also selects C. Explicit general mode in HTTP is rejected when D is unavailable. Use `language_mode=vocab` with the bare name to skip target bias. A language omitted at startup cannot be selected by a request.
+
+General example for `all`
 
 ```json
 {"model":"qwen4","language_profile":"ru","language_mode":"general","messages":[{"role":"user","content":"Расскажи о ночном поезде."}]}
@@ -21,7 +59,7 @@ Supported codes are ar, el, en, fr, he, hi, ja, ko, ru, th and zh. Modes are gen
 
 ## Reproduce the comparison
 
-Run from the Basalt checkout with the same model, tools and suite for both binaries. The harness writes JSON lines with response hashes, prompt length, decode milliseconds and draft counters. It drives the native protocol directly.
+Run from the Basalt checkout with the same model, tools and suite for both binaries. Use `--code --modes coding` to run the programming prompts, or `--only ru,en` to limit the run to two languages. The harness writes JSON lines with response hashes, prompt length, decode milliseconds and draft counters. It drives the native protocol directly.
 
 ```sh
 python3 tools/bench_language_packs.py "$STOCK" "$MODEL" "$PACKS" > baseline.jsonl

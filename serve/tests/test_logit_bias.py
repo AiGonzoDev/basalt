@@ -114,6 +114,22 @@ class Http(unittest.TestCase):
         self.engine.info.pop("language_packs")
         self.assertEqual(self.post("/v1/chat/completions", language_profile="ru")[0], 400)
 
+    def test_coding_profiles_and_subset(self):
+        for lang in "ar el en fr he hi ja ko ru th zh".split():
+            keys = ProcessEngine.sampling_keys({"language_profile": lang + "_code"})
+            self.assertIn(f" language_profile={lang}.coding", keys)
+        engine = SimpleNamespace(info={"context": 4096, "language_packs": 1, "language_list": "ru_code,en_code"})
+        self.assertEqual(checked({"language_profile": "ru"}, engine), {})
+        self.assertEqual(checked({"language_profile": "en_code"}, engine), {})
+        for bad in ({"language_profile": "fr"}, {"language_profile": "ru_code", "language_mode": "vocab"},
+                    {"language_profile": "en", "language_mode": "general"}):
+            with self.assertRaises(ValueError):
+                checked(bad, engine)
+        engine.info["language_list"] = "all_code"
+        self.assertEqual(checked({"language_profile": "ar_code"}, engine), {})
+        with self.assertRaises(ValueError):
+            checked({"language_profile": "fr", "language_mode": "general"}, engine)
+
     def test_no_bias_sends_none(self):
         for extra in ({}, {"logit_bias": {}}, {"logit_bias": None}):
             with self.subTest(extra=extra):

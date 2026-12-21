@@ -20,7 +20,8 @@ def main():
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--profiles", type=Path)
     parser.add_argument("--fixed", type=Path)
-    parser.add_argument("--only", help="one language")
+    parser.add_argument("--only", help="comma-separated language codes")
+    parser.add_argument("--code", action="store_true", help="use Python programming prompts")
     parser.add_argument("--modes", default="stock,vocab,general,coding")
     parser.add_argument("--context", type=int, default=131072)
     args = parser.parse_args()
@@ -31,6 +32,14 @@ def main():
     suite["fr"] = ["latin", "Réponds en français.",
                    "Commence par un dialogue et écris une histoire sur un train de nuit arrêté dans une gare abandonnée.",
                    "Rédige un rapport sur les causes du retard d'un train de nuit et les mesures à prendre."]
+    if args.code:
+        for spec in suite.values():
+            spec[2:4] = [
+                "Implement Python 3.11 group_counts(rows) returning a dict of counts by 'id', ignoring missing IDs. "
+                "Include three asserts and explain the edge cases in the requested language.",
+                "Implement Python 3.11 merge_ranges(ranges) for inclusive integer intervals. Merge overlaps, "
+                "keep disjoint intervals separate. Include three asserts and explain complexity in the requested language.",
+            ]
     cmd = [args.engine, "--serve", "--model", args.model, "--kv", "int8", "--max-context", str(args.context),
            "--ple-io", "ram", "--max-running", "1", "--prompt-cache", "0", "--drafter", "dflash2", "--spec", "8"]
     env = os.environ.copy()
@@ -72,16 +81,16 @@ def main():
                     f = line.split()
                     if not output or int(f[7]) <= 0:
                         raise RuntimeError(line)
-                    return dict(lang=lang, mode=mode, task=task, tokens=int(f[1]), prompt=int(f[2]),
+                    return dict(lang=lang, mode=mode, task=task, code=args.code, tokens=int(f[1]), prompt=int(f[2]),
                                 ms=float(f[4]), accepted=int(f[6]), offered=int(f[7]),
                                 wall=time.perf_counter()-start, first=first,
                                 sha=hashlib.sha256(str(output).encode()).hexdigest())
 
         modes = args.modes.split(",") if args.profiles else ["stock"]
         for mode in modes:
-            run(args.only or "ru", mode, 2, 96)
+            run(args.only.split(",")[0] if args.only else "ru", mode, 2, 96)
         for i in range(args.rounds):
-            for lang in ([args.only] if args.only else suite):
+            for lang in (args.only.split(",") if args.only else suite):
                 for mode in (modes if i % 2 == 0 else modes[::-1]):
                     print(json.dumps(run(lang, mode, 2+i % 2, args.tokens)), flush=True)
         proc.stdin.close()
