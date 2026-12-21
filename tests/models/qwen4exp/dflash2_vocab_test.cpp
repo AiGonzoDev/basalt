@@ -4,6 +4,7 @@
 #include "basalt/models/qwen4exp/decode/dflash2_vocab.hpp"
 #include "basalt/models/qwen4exp/decode/language_cache.hpp"
 
+#include "basalt/core/logit_bias.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -240,6 +241,16 @@ static void transfer() {
     dst.released();
     check(dst.inherit_fifo(&src) == R - 4, "filter destination base after source wrap");
     check(dst.scored(2048) == 0 && dst.scored(11) == 1 && dst.scored(8) == 2, "replace only dynamic rows");
+    std::vector<float> base_bias(4096, 0.f), bias;
+    for (int id : {7, 8, 9, 10, 13, 14, 2048}) base_bias[id] = -0.3f;
+    base_bias[15] = 0.1f;
+    std::vector<bool> overrides;
+    std::string err;
+    check(parse_logit_bias("9:-0.3,10:-100,13:0", 4096, bias, err, &base_bias, &overrides), "parse C1 overrides");
+    check(dst.neutralize(bias, overrides) == 2 && bias[8] == 0 && bias[14] == 0 &&
+          bias[7] == -0.3f && bias[2048] == -0.3f && bias[15] == 0.1f, "C1 only changes negative dynamic rows");
+    check(bias[9] == -0.3f && std::isinf(bias[10]) && bias[10] < 0 && bias[13] == 0 &&
+          base_bias[8] == -0.3f && dst.neutralize(bias, overrides) == 0, "C1 respects overrides and shared weights");
     auto u = dst.stage(buf);
     check(u.spans == 1 && u.n[0] == R && buf[0] == 8 && buf[3] == 13 && buf[R-5] == 1029 &&
           buf[R-4] == -1 && buf[R-1] == -1, "FIFO order and full upload including cleared tail");

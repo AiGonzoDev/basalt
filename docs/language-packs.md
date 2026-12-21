@@ -63,14 +63,21 @@ Supported codes are ar, el, en, fr, he, hi, ja, ko, ru, th and zh. Modes are gen
 
 `BASALT_LANGUAGE_RING=independent` (A, default) keeps a separate FIFO per language. Set `BASALT_LANGUAGE_RING=fifo` (B) to replace the next map's dynamic rows with the current FIFO when switching languages during a direct live conversation continuation. The transfer preserves age order, skips IDs already covered by the destination base tier and refreshes all 1,024 dynamic IDs (4 KiB, including cleared slots). The engine can still add prompt and anchor IDs after transfer. There are no frequency counters.
 
-Use B with one active conversation and prompt caching enabled. A fresh request, checkpoint rewind or restore from a different conversation clears the incoming dynamic rows in B. Reusing the same map during a direct continuation keeps its FIFO. Set `BASALT_LANGUAGE_RING_TRACE=1` for transfer counts in stderr. No token IDs are logged by this switch.
+`BASALT_LANGUAGE_RING=c1` (C1) carries the same FIFO as B. After the transfer, it sets negative profile biases on dynamic IDs to zero in the current request's target bias vector. Explicit request overrides, token bans, positive values and the stored profiles are unchanged. This snapshot precedes the new prompt read. Tokens added while reading the new prompt or generating the answer can only benefit on a subsequent live turn. The first request, vocab-only mode and requests without a profile receive no correction. A log line with `c1 neutralized=N` counts changed IDs when tracing is enabled.
+
+Use B or C1 with one active conversation and prompt caching enabled. A fresh request, checkpoint rewind or restore from a different conversation clears the incoming dynamic rows in both variants. Reusing the same map during a direct continuation keeps its FIFO. Set `BASALT_LANGUAGE_RING_TRACE=1` for transfer counts in stderr. No token IDs are logged by this switch.
 
 Run each arm in a fresh process. The harness selects all_code, union and one slot. It appends actual assistant tokens to the same history, leaving room for subsequent turns. Add `--reverse` for the reverse order or `--stress` for a synthetic rare-field catalog.
 
 ```sh
 python3 tools/bench_language_ring.py bin/basalt "$MODEL" "$PACKS" "$CODE_ONLY" --ring independent
 python3 tools/bench_language_ring.py bin/basalt "$MODEL" "$PACKS" "$CODE_ONLY" --ring fifo
+python3 tools/bench_language_ring.py bin/basalt "$MODEL" "$PACKS" "$CODE_ONLY" --ring c1
 ```
+
+Add `--save-text` to retain generated text for a manual review. Each output row includes the exact schema keys found in the answer and a separate function-name check. Add `--copy-keys --tokens 96` for a JSON array control with the same six field names and a different rotation each turn. The `strict` field checks the entire parsed array including order. Exclude turn 0 from comparisons. Verify input hashes before treating later turns as matched pairs because every arm carries its own actual responses.
+
+[Identifier and throughput results for A, B and C1](language-ring-c1.md)
 
 [Measured transfer counts, speed and acceptance](language-ring-results.md)
 

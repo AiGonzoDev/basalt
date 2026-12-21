@@ -131,6 +131,20 @@ public:
     }
     int64_t size() const { return std::min(at_, kRows); }
 
+    // C1: edit only this request's bias snapshot. Explicit request values win,
+    // including negative overrides and token bans. No change to ring ordering.
+    int neutralize(std::vector<float>& bias, const std::vector<bool>& explicit_ids) const {
+        int changed = 0;
+        for (const int32_t id : ring_) {
+            if (id < 0 || (size_t) id >= bias.size() || ((size_t) id < explicit_ids.size() && explicit_ids[id])) continue;
+            if (bias[id] < 0.f && bias[id] > -100.f) {
+                bias[id] = 0.f;
+                ++changed;
+            }
+        }
+        return changed;
+    }
+
     /// The rows noted since the last upload, copied into `stage` (kRows ids, each at its ring position); nothing while
     /// the staging is in use.  The staging is then in use until `released`.
     Upload stage(int32_t* stage) {

@@ -133,6 +133,8 @@ bool load_language_bias(const std::string& path, int64_t n, std::vector<float>& 
 // device cache: unlisted IDs use the identical full mapped codebooks.
 bool Dflash2Drafter::select_language(const std::string& key, const std::string& overrides,
                                      std::vector<float>& bias, bool continued, std::string& err) {
+    std::vector<bool> explicit_ids;
+    bool correct = false;
     auto* next = &stock_map_;
     int id = 0;
     if (!key.empty()) {
@@ -147,8 +149,9 @@ bool Dflash2Drafter::select_language(const std::string& key, const std::string& 
         id = lang.id;
         if (mode != "vocab") {
             const auto& base = mode == "coding" || lang.general.empty() ? lang.coding : lang.general;
+            correct = neutral_fifo_ && continued;
             if (overrides.empty()) bias = base;
-            else if (!parse_logit_bias(overrides, (int) n_vocab_, bias, err, &base)) return false;
+            else if (!parse_logit_bias(overrides, (int) n_vocab_, bias, err, &base, correct ? &explicit_ids : nullptr)) return false;
         }
     }
     if (next != active_map_ || (carry_fifo_ && !continued)) {
@@ -162,6 +165,12 @@ bool Dflash2Drafter::select_language(const std::string& key, const std::string& 
         }
         active_id_ = id;
         active_map_ = next;
+    }
+    // Admission snapshot, after filtering the transferred IDs and before the
+    // normal target bias upload. Prompt reads and subsequent drafts do not edit it.
+    if (correct) {
+        const int changed = active_map_->neutralize(bias, explicit_ids);
+        if (trace_fifo_) basalt::log::info("basalt dflash2", "c1 neutralized=%d", changed);
     }
     return true;
 }
@@ -193,7 +202,7 @@ bool Dflash2Drafter::bind(const NativeHead* head, int64_t n_vocab, std::string& 
     head_ = head;
     destroy_batch_graphs();
     active_map_ = &stock_map_;
-    carry_fifo_ = trace_fifo_ = false;
+    carry_fifo_ = trace_fifo_ = neutral_fifo_ = false;
     languages_.clear();
     mask_x_set_ = false;   // the mask rows again from the embedding bound now
     n_vocab_ = n_vocab;
@@ -208,9 +217,10 @@ bool Dflash2Drafter::bind(const NativeHead* head, int64_t n_vocab, std::string& 
             LanguageCache config;
             if (!config.read(err)) return false;
             const char* ring = std::getenv("BASALT_LANGUAGE_RING");
-            carry_fifo_ = ring && std::string(ring) == "fifo";
+            neutral_fifo_ = ring && std::string(ring) == "c1";
+            carry_fifo_ = neutral_fifo_ || (ring && std::string(ring) == "fifo");
             if (ring && !carry_fifo_ && std::string(ring) != "independent") {
-                err = "BASALT_LANGUAGE_RING must be independent or fifo";
+                err = "BASALT_LANGUAGE_RING must be independent, fifo or c1";
                 return false;
             }
             trace_fifo_ = std::getenv("BASALT_LANGUAGE_RING_TRACE") != nullptr;

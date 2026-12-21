@@ -13,7 +13,7 @@ namespace basalt::core {
 // -100..100; -100 bans the token (-inf), the others are added as given.  False with `err` set (and `out` empty) for
 // an id outside the vocabulary, a repeated id, a value out of range or not a number, or a list that bans everything.
 inline bool parse_logit_bias(const std::string& text, int vocab, std::vector<float>& out, std::string& err,
-                             const std::vector<float>* defaults = nullptr) {
+                             const std::vector<float>* defaults = nullptr, std::vector<bool>* explicit_ids = nullptr) {
     out.clear();
     if (text.empty() || vocab <= 0) { err = "empty logit_bias or invalid vocabulary"; return false; }
     std::vector<float> bias((size_t) vocab, 0.0f);
@@ -45,6 +45,7 @@ inline bool parse_logit_bias(const std::string& text, int vocab, std::vector<flo
         p = end + 1;
     }
     if (banned == vocab) { err = "logit_bias bans the entire vocabulary"; return false; }
+    if (explicit_ids) *explicit_ids = std::move(seen);
     out = std::move(bias);
     return true;
 }

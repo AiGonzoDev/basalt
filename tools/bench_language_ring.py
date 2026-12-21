@@ -17,8 +17,10 @@ def main():
     parser.add_argument("model")
     parser.add_argument("packs", type=Path, help="llm-language-packs checkout")
     parser.add_argument("profiles", type=Path)
-    parser.add_argument("--ring", choices=["independent", "fifo"], required=True)
+    parser.add_argument("--ring", choices=["independent", "fifo", "c1"], required=True)
+    parser.add_argument("--save-text", action="store_true", help="include generated replies for identifier review")
     parser.add_argument("--reverse", action="store_true")
+    parser.add_argument("--copy-keys", action="store_true", help="separate JSON field-copy control")
     parser.add_argument("--stress", action="store_true", help="add identifiers outside all 11 base tiers")
     parser.add_argument("--tokens", type=int, default=192)
     parser.add_argument("--context", type=int, default=131072)
@@ -72,6 +74,9 @@ def main():
                 f"Write a complete validate_batch_{i}(rows) using all six OutboxLedger fields. " +
                 (f"Reject duplicates and negative values below {-i}. Include tests and explain edge cases."
                  if args.stress else f"Reject duplicates and retries above {i * 100} ms. Include tests and explain edge cases."))
+        if args.copy_keys and i:
+            task = (f"Return only a JSON array with the six exact OutboxLedger field names. "
+                    f"Use the original order rotated left by {i % 6} positions. No Markdown or explanation.")
         prompts.append(chat(f"<|im_start|>user\n{suite[lang][1]} {task}<|im_end|>\n"
                             "<|im_start|>assistant\n<think></think>\n\n"))
     limits = [64] + [args.tokens] * 11
@@ -115,10 +120,26 @@ def main():
                 if line.startswith("DONE "):
                     f = line.split()
                     assert int(f[2]) == len(history) and output, line
+                    elapsed = time.perf_counter() - start
+                    import regex
+                    text = tok.decode(output)
+                    # Raw Unicode identifiers, without case folding or normalization.
+                    names = set(regex.findall(r"[\p{XID_Continue}]+", text))
+                    expected = fields.split(", ")
+                    exact = [field for field in expected if field in names]
+                    strict = None
+                    if args.copy_keys and i:
+                        shift = i % len(expected)
+                        try:
+                            payload = text.removesuffix("<|im_end|>") if f[5] == "stop" else text
+                            strict = json.loads(payload) == expected[shift:] + expected[:shift]
+                        except ValueError:
+                            strict = False
                     print(json.dumps(dict(turn=i, lang=lang, ring=args.ring, reverse=args.reverse, stress=args.stress,
                                           prompt=int(f[2]), resume=int(f[8]), read=int(f[14]), tokens=int(f[1]),
                                           ms=float(f[4]), accepted=int(f[6]), offered=int(f[7]), first=first,
-                                          wall=time.perf_counter()-start, prompt_sha=digest(history), sha=digest(output))),
+                                          wall=elapsed, exact=exact, strict=strict, function_exact=f"validate_batch_{i}" in names,
+                                          finish=f[5], text=text if args.save_text else None, prompt_sha=digest(history), sha=digest(output))),
                           flush=True)
                     history.extend(output)
                     history.extend(end)

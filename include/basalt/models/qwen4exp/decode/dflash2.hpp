@@ -280,7 +280,7 @@ private:
     // Only the final solo graph captures a language-specific head map.
     std::map<Dflash2VocabMap*, cudaGraphExec_t> parked_heads_;
     int active_id_ = 0;
-    bool carry_fifo_ = false, trace_fifo_ = false;
+    bool carry_fifo_ = false, trace_fifo_ = false, neutral_fifo_ = false;
     struct Language {
         int id = 0;
         Dflash2VocabMap map;

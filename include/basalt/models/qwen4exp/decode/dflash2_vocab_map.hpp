@@ -102,6 +102,11 @@ public:
         return true;
     }
 
+    int neutralize(std::vector<float>& bias, const std::vector<bool>& explicit_ids) {
+        const std::lock_guard<std::mutex> lock(ctx_mu_);
+        return ctx_.neutralize(bias, explicit_ids);
+    }
+
     /// Notes a prompt's latest unlisted tokens into the context ring (safe beside concurrent `send` calls).
     void note_prompt(const int32_t* ids, int64_t n) {
         if (map_ == nullptr || ids == nullptr) return;
