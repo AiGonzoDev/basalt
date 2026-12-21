@@ -1,6 +1,8 @@
 # Optional language preferences for Chat Completions
 
-**Draft vocab controls the cost of guessing ahead.** A smaller model proposes several tokens and the main model checks them together. Scoring a very large shortlist costs more. Leaving out common word pieces causes more misses, so fewer proposals are accepted at once. Tune the shortlist for your language and workload to improve speed.
+**Draft vocab controls the cost of guessing ahead.** A predictor proposes tokens for the main model to verify. Examples include [MTP](https://github.com/jesdga95/basalt/blob/65d4735031df982ef7f6528e328395ae94562a74/docs/models/qwen38-flash-next.md) for Qwen3.8 Flash-Next in Basalt, [DSpark](https://github.com/jesdga95/basalt/blob/65d4735031df982ef7f6528e328395ae94562a74/docs/models/deepseek41.md) for DeepSeek V4.1 Flash 1214 in Basalt, and [DFlash 2](https://github.com/jesdga95/basalt/blob/65d4735031df982ef7f6528e328395ae94562a74/docs/models/qwen4-35b-a3b.md) for Qwen4-35B-A3B in Basalt and [Strata](https://github.com/Niko1221/Strata/blob/7c98495a367b22cd968bb46f0a474058dbaf377b/docs/QWEN4_35B.md). This tool targets Qwen tokenizers only.
+
+Scoring a very large shortlist costs more. Leaving out common word pieces causes more misses, so fewer proposals are accepted at once. Tune the shortlist for your language and workload to improve speed.
 
 **Bias changes word choice.** A model trained heavily on English and Chinese may switch languages mid-answer. For Russian, this helper lowers scores for selected English and Chinese tokens. Russian tokens keep their scores and become relatively more likely. The coding profile spares many technical English tokens such as `return` to reduce unwanted changes to code. Check exact names and run your tests.
 
