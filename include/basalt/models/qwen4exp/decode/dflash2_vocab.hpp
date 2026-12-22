@@ -173,6 +173,19 @@ public:
 
     int32_t row(int64_t i) const { return ring_[(size_t) i]; }
     /// 0 unscored, 1 listed, 2 in a context row.
+    // One symbol per verified target, stopping at the first differing pick.
+    // Later rows were conditioned on the wrong prefix.
+    std::string diagnostic_path(const int32_t* draft, const int32_t* target, int n) const {
+        std::string path;
+        for (int i = 0; i < n; ++i) {
+            const int32_t id = target[i];
+            const int tier = id >= 0 && (size_t) id < scored_.size() ? scored(id) : -1;
+            path += tier == 1 ? 'B' : tier == 2 ? 'R' : tier == 0 ? 'O' : '?';
+            if (draft[i] != id) break;
+        }
+        return path;
+    }
+
     int scored(int32_t t) const { return scored_[(size_t) t]; }
     int64_t noted() const { return at_; }
 

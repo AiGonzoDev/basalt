@@ -18,6 +18,7 @@ def main():
     parser.add_argument("packs", type=Path, help="llm-language-packs checkout")
     parser.add_argument("profiles", type=Path)
     parser.add_argument("--ring", choices=["independent", "fifo", "c1"], required=True)
+    parser.add_argument("--vocab-diag", metavar="WINDOW_LOG", help="trace greedy DFlash 2 coverage on stderr and record verify windows")
     parser.add_argument("--save-text", action="store_true", help="include generated replies for identifier review")
     parser.add_argument("--reverse", action="store_true")
     parser.add_argument("--copy-keys", action="store_true", help="separate JSON field-copy control")
@@ -86,6 +87,9 @@ def main():
     cmd = [args.engine, "--serve", "--model", args.model, "--kv", "int8", "--max-context", str(args.context),
            "--ple-io", "ram", "--max-running", "1", "--prompt-cache", "6", "--prompt-cache-every", "0", "--drafter", "dflash2", "--spec", "8"]
     env = os.environ.copy()
+    if args.vocab_diag:
+        env["BASALT_DFLASH2_VOCAB_DIAG"] = "1"
+        cmd.extend(["--draft-log", args.vocab_diag])
     env.update(BASALT_LANGUAGE_PACKS=str(args.profiles.resolve()), BASALT_LANGUAGES="all_code",
                BASALT_LANGUAGE_SELECTOR="union", BASALT_LANGUAGE_RING=args.ring, BASALT_LANGUAGE_RING_TRACE="1")
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env, bufsize=1) as proc:

@@ -24,6 +24,7 @@
 // values, so the same picks).  One ring set per session (a batch slot
 // or the main sequence).  Every call runs on the stream it is given.
 #pragma once
+#include <cstdio>
 #include <map>
 #include <memory>
 
@@ -117,6 +118,14 @@ public:
     bool select_language(const std::string& key, const std::string& overrides,
                          std::vector<float>& bias, bool continued, std::string& err);
     void note_prompt(const int32_t* ids, int64_t n);
+    void diagnose_vocab(const int32_t* draft, const int32_t* target, int n, int64_t pos) {
+        if (n <= 0 || !active_map_ || !active_map_->on()) return;
+        const auto path = active_map_->diagnostic_path(draft, target, n);
+        const int checked = (int) path.size();
+        const int accepted = checked - (draft[checked - 1] != target[checked - 1]);
+        std::fprintf(stderr, "DF2VOC pos=%lld offered=%d accepted=%d path=%s\n",
+                     (long long) pos, n, accepted, path.c_str());
+    }
     bool on() const { return w_ != nullptr; }
     const Dflash2Config& config() const { return c_; }
     int drafts() const { return c_.block - 1; }

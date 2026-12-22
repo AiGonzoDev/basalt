@@ -139,6 +139,16 @@ static void rows() {
     r.reset(nv, base.data(), (int64_t) base.size());
     std::vector<int32_t> stage((size_t) R, 7777);
     Device dev;
+    {
+        Dflash2CtxRows probe;
+        probe.reset(nv, base.data(), (int64_t) base.size());
+        probe.note(101);
+        const int32_t draft[] = {5, 101, 9, 8}, target[] = {5, 101, 102, 8};
+        check(probe.diagnostic_path(draft, target, 4) == "BRO", "stop at the first missing target");
+        check(probe.diagnostic_path(draft, draft, 4) == "BRBB", "all accepted, ring hit");
+        check(probe.diagnostic_path(draft + 1, target, 3) == "B", "in-list rejection");
+        check(probe.diagnostic_path(draft, target + 1, 3) == "R", "in-ring rejection");
+    }
 
     r.note(5);
     check(r.noted() == 0 && r.scored(5) == 1, "a listed token takes no row");

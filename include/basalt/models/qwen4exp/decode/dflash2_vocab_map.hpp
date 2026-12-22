@@ -150,6 +150,11 @@ public:
 
     bool on() const { return map_ != nullptr; }
     const int32_t* map() const { return map_; }
+    std::string diagnostic_path(const int32_t* draft, const int32_t* target, int n) {
+        const std::lock_guard<std::mutex> lock(ctx_mu_);
+        return ctx_.diagnostic_path(draft, target, n);
+    }
+
     int64_t rows() const { return n_rows_; }
 
 private:

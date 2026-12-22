@@ -77,6 +77,26 @@ python3 tools/bench_language_ring.py bin/basalt "$MODEL" "$PACKS" "$CODE_ONLY" -
 
 Add `--save-text` to retain generated text for a manual review. Each output row includes the exact schema keys found in the answer and a separate function-name check. Add `--copy-keys --tokens 96` for a JSON array control with the same six field names and a different rotation each turn. The `strict` field checks the entire parsed array including order. Exclude turn 0 from comparisons. Verify input hashes before treating later turns as matched pairs because every arm carries its own actual responses.
 
+### Measuring missing DFlash 2 tokens
+
+Use a single running slot, greedy verification, a listed head and no grammar or script filtering. Use fresh output names because Basalt appends to the window log.
+
+```sh
+for order in forward reverse
+do
+    extra=""
+    if [ "$order" = reverse ]; then extra=--reverse; fi
+    python3 tools/bench_language_ring.py bin/basalt "$MODEL" "$PACKS" "$CODE_ONLY" \
+        --ring independent --vocab-diag "$order.windows" $extra \
+        > "$order.jsonl" 2> "$order.log" || exit 1
+done
+python3 tools/dflash2_vocab_report.py forward reverse
+```
+
+The harness sets `BASALT_DFLASH2_VOCAB_DIAG=1` and passes `--draft-log`. Each DF2VOC stderr line records the position, proposal length, accepted prefix length and the target's tier at each checked position. B means base, R means dynamic ring and O means absent from both. The trace contains no token IDs. Logging adds host work, so use clean runs for speed comparisons.
+
+The report excludes the primer. For each profile, B, R and O count **first rejections**. The OOV share is O / (B + R + O), undefined when all proposals match. The tail after a rejection cannot be classified because it depends on an incorrect prefix. Other proposals such as suffix lookup are outside these counters. The report checks the neural window sequence against the matching .windows file when present. Positions are one-based and count only reached predictions. Missing tokens could not be selected by the listed head, but adding them does not guarantee a correct prediction.
+
 [Identifier and throughput results for A, B and C1](language-ring-c1.md)
 
 [Measured transfer counts, speed and acceptance](language-ring-results.md)

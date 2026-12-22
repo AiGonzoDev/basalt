@@ -10,6 +10,7 @@
 #include "session.hpp"
 
 #include <utility>
+#include <cstdlib>
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -225,6 +226,14 @@ Result Engine::solo_window(const Session& slot, const basalt::model::DecodeReque
     solo_T_ = r.n_tokens;
     solo_pos_ = r.pos;
     solo_own_ = r.drawn_drafts;
+    // The single running conversation has not sent the next anchor yet.
+    static const bool vocab_diag = [] {
+        const char* flag = std::getenv("BASALT_DFLASH2_VOCAB_DIAG");
+        return flag && std::string(flag) == "1";
+    }();
+    if (vocab_diag && df_on && r.drawn_drafts && r.row_tokens && r.n_tokens > 1 &&
+        (sp.greedy || sp.temperature <= 0.f))
+        dflash2.diagnose_vocab(r.tokens + 1, solo_out, r.n_tokens - 1, r.pos);
     if (r.row_tokens != nullptr) std::copy(solo_out, solo_out + r.n_tokens, r.row_tokens);
     if (r.next_token != nullptr) *r.next_token = solo_out[r.n_tokens - 1];
     if (r.logits != nullptr && !ver.copy_logits(r.n_tokens - 1, r.logits)) return {Status::Error, "qwen4exp: the logits read failed"};
